@@ -19,7 +19,7 @@ from .errors import ChainError
 COINBASE = "coinbase"  # the "sender" of the reward a miner receives for each block
 MAX_AMOUNT = 10**12
 MAX_NONCE = 10**9
-SIGNATURE_HEX = re.compile(r"^[0-9a-f]{0,200}$")
+SIGNATURE_HEX = re.compile(r"[0-9a-f]{0,200}")
 
 
 def canonical_json(data: object) -> bytes:
@@ -89,6 +89,6 @@ class Transaction:
             raise ChainError(f"the amount must be a whole number from 1 to {MAX_AMOUNT}")
         if not _is_whole_number(nonce) or not 0 <= nonce <= MAX_NONCE:
             raise ChainError(f"the nonce must be a whole number from 0 to {MAX_NONCE}")
-        if not isinstance(signature, str) or not SIGNATURE_HEX.match(signature):
+        if not isinstance(signature, str) or not SIGNATURE_HEX.fullmatch(signature):
             raise ChainError("the signature must be hex")
         return cls(sender, recipient, amount, nonce, signature)

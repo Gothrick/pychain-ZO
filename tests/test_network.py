@@ -66,8 +66,14 @@ def test_a_block_ahead_of_us_triggers_a_sync(start_node, alice):
 
 def test_invalid_block_is_rejected_with_400(start_node, alice):
     a = start_node()
-    block = a.chain.block_template(alice.address).mine().to_dict()
-    block["nonce"] += 1
+    from dataclasses import replace
+
+    good = a.chain.block_template(alice.address).mine()
+    # a nonce that does not meet the difficulty (a plain "+1" would pass one time in sixteen)
+    bad = next(
+        replace(good, nonce=n) for n in range(1000) if not replace(good, nonce=n).meets_difficulty()
+    )
+    block = bad.to_dict()
     status, body = post_raw(a.url + "/blocks", json.dumps({"block": block}).encode())
     assert status == 400 and "error" in body
     assert a.chain.height == 0
@@ -243,3 +249,62 @@ def test_a_chain_adopted_from_a_peer_is_saved(start_node, alice, tmp_path):
     b.add_peers([a.url])
     assert b.sync() is True
     assert start_node(data_file=path).chain.height == 2
+
+
+def serve_raw(reply: bytes):
+    """A fake peer that answers every connection with exactly these bytes."""
+    import socketserver
+    import threading
+
+    class Raw(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(reply)
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Raw)
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+BROKEN_REPLIES = [
+    b"this is not http\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n10\r\nshort",
+    b"HTTP/1.1 200 OK\r\n" + b"X: y\r\n" * 150 + b"\r\n{}",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\n" + b"[" * 200000,
+]
+
+
+@pytest.mark.parametrize("reply", BROKEN_REPLIES)
+def test_a_peer_that_speaks_garbage_is_a_peer_error(reply):
+    fake = serve_raw(reply)
+    try:
+        with pytest.raises(PeerError):
+            request_json("GET", f"http://127.0.0.1:{fake.server_address[1]}/", timeout=2)
+    finally:
+        fake.shutdown()
+        fake.server_close()
+
+
+def test_one_garbage_peer_does_not_stop_syncing_from_the_others(start_node, alice):
+    good = start_node()
+    for _ in range(2):
+        good.mine(alice.address)
+    fake = serve_raw(BROKEN_REPLIES[0])
+    try:
+        node = start_node()
+        node.add_peers([f"http://127.0.0.1:{fake.server_address[1]}", good.url])
+        assert node.sync() is True
+        assert node.chain.height == 2
+    finally:
+        fake.shutdown()
+        fake.server_close()
+
+
+def test_a_bad_address_in_a_list_adds_none_of_them(start_node):
+    from pychain.errors import ChainError
+
+    a = start_node()
+    with pytest.raises(ChainError):
+        a.add_peers(["http://good.example:80", "nonsense"])
+    assert a.peers == set()

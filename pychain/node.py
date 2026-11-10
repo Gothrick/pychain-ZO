@@ -6,6 +6,7 @@ everything it receives, and when two chains compete, the one with more work wins
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -20,7 +21,7 @@ from .errors import ChainError, PeerError
 from .transaction import Transaction
 
 HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-PEER_URL = re.compile(rf"https?://({HOST_LABEL}(?:\.{HOST_LABEL})*)(?::(\d{{1,5}}))?")
+PEER_URL = re.compile(rf"https?://({HOST_LABEL}(?:\.{HOST_LABEL})*)(?::([0-9]{{1,5}}))?")
 MAX_PEERS = 32
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
@@ -55,14 +56,14 @@ def request_json(method: str, url: str, payload: object = None, timeout: float =
         except (ValueError, AttributeError):
             message = error.reason
         raise PeerError(f"{url} answered {error.code}: {message}") from None
-    except (urllib.error.URLError, OSError, ValueError) as error:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as error:
         # ValueError also covers addresses the URL library cannot encode
         raise PeerError(f"cannot reach {url}: {getattr(error, 'reason', error)}") from None
     if len(raw) > MAX_RESPONSE_BYTES:
         raise PeerError(f"{url} sent a response that is too large")
     try:
         answer = json.loads(raw)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise PeerError(f"{url} did not answer with JSON") from None
     if not isinstance(answer, dict):
         raise PeerError(f"{url} did not answer with a JSON object")
@@ -139,12 +140,13 @@ class Node:
 
     def add_peers(self, urls: list[str]) -> list[str]:
         """Remember other nodes. Only plain http(s)://host[:port] addresses are accepted."""
+        urls = [str(url).rstrip("/") for url in urls]
+        for url in urls:  # check them all first, so a bad one adds none
+            if not is_peer_url(url):
+                raise ChainError(f"'{url}' is not a node address like http://host:port")
         added = []
         with self.lock:
             for url in urls:
-                url = str(url).rstrip("/")
-                if not is_peer_url(url):
-                    raise ChainError(f"'{url}' is not a node address like http://host:port")
                 if url == self.url or url in self.peers:
                     continue
                 if len(self.peers) >= MAX_PEERS:

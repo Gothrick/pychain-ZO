@@ -77,7 +77,7 @@ pychain/
   wallet.py        key files
   cli.py           the command line
 examples/two_nodes.py   the demo above
-tests/                  84 automated tests
+tests/                  91 automated tests
 ```
 
 [HOW_IT_WORKS.md](HOW_IT_WORKS.md) walks through the design and the decisions in it.
@@ -99,6 +99,7 @@ It is not safe to put on the internet or to hold anything of value.
 - The difficulty is fixed and chosen by hand. It does not adjust to keep block times steady.
 - Peers are added by hand. There is no discovery. Peers and pending transactions are not saved: after a restart, only the chain is restored.
 - There are no transaction fees.
+- Chain files saved by an earlier version may not load, because the signature rules became stricter.
 - A node downloads a peer's whole chain to sync and checks it while holding its lock, so a large or hostile chain can stall it for a while.
 - Messages to peers are sent from background threads with no cap on how many.
 

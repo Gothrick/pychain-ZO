@@ -20,8 +20,9 @@ from cryptography.hazmat.primitives.asymmetric.utils import (
 CURVE = ec.SECP256K1()
 CURVE_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 
-PUBLIC_KEY_HEX = re.compile(r"^0[23][0-9a-f]{64}$")  # a compressed curve point: 33 bytes
-ADDRESS_HEX = re.compile(r"^[0-9a-f]{40}$")
+PUBLIC_KEY_HEX = re.compile(r"0[23][0-9a-f]{64}")  # a compressed curve point: 33 bytes
+ADDRESS_HEX = re.compile(r"[0-9a-f]{40}")
+LOWER_HEX = re.compile(r"[0-9a-f]*")
 
 
 def sha256_hex(data: bytes) -> str:
@@ -29,11 +30,11 @@ def sha256_hex(data: bytes) -> str:
 
 
 def is_public_key_hex(text: object) -> bool:
-    return isinstance(text, str) and PUBLIC_KEY_HEX.match(text) is not None
+    return isinstance(text, str) and PUBLIC_KEY_HEX.fullmatch(text) is not None
 
 
 def is_address(text: object) -> bool:
-    return isinstance(text, str) and ADDRESS_HEX.match(text) is not None
+    return isinstance(text, str) and ADDRESS_HEX.fullmatch(text) is not None
 
 
 def address_from_public_key(public_key_hex: str) -> str:
@@ -95,6 +96,10 @@ class KeyPair:
 
 def verify(public_key_hex: str, signature_hex: str, message: bytes) -> bool:
     """Whether a signature was made over this message by the owner of the public key."""
+    if not (is_public_key_hex(public_key_hex) and isinstance(signature_hex, str)):
+        return False
+    if not LOWER_HEX.fullmatch(signature_hex):
+        return False  # bytes.fromhex would quietly skip spaces and newlines
     try:
         public_key = ec.EllipticCurvePublicKey.from_encoded_point(
             CURVE, bytes.fromhex(public_key_hex)

@@ -312,3 +312,20 @@ def test_pending_pool_stays_fast_as_it_grows(chain, alice, bob):
     chain.add_block(valid_next_block(chain, bob))  # a block triggers a rebuild of the pool
     # Checking all signatures again for every addition would take seconds. Once each is enough.
     assert time.perf_counter() - started < 3
+
+
+def test_whitespace_around_hex_is_not_accepted(alice, bob):
+    payment = pay(alice, bob, 5, 0)
+    for field, value in (
+        ("signature", payment.signature + "\n"),
+        ("signature", payment.signature[:10] + " " + payment.signature[10:]),
+        ("recipient", payment.recipient + "\n"),
+        ("sender", payment.sender + "\n"),
+    ):
+        with pytest.raises(ChainError):
+            Transaction.from_dict({**payment.to_dict(), field: value})
+    from pychain.crypto import verify
+
+    spaced = payment.signature[:10] + " " + payment.signature[10:]
+    assert not verify(payment.sender, spaced, payment.id.encode())
+    assert not verify(None, payment.signature, b"x")
