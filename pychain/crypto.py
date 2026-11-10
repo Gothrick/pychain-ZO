@@ -12,8 +12,13 @@ import re
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import (
+    decode_dss_signature,
+    encode_dss_signature,
+)
 
 CURVE = ec.SECP256K1()
+CURVE_ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
 
 PUBLIC_KEY_HEX = re.compile(r"^0[23][0-9a-f]{64}$")  # a compressed curve point: 33 bytes
 ADDRESS_HEX = re.compile(r"^[0-9a-f]{40}$")
@@ -75,8 +80,17 @@ class KeyPair:
         return address_from_public_key(self.public_key_hex)
 
     def sign(self, message: bytes) -> str:
-        """An ECDSA signature (DER encoded, as hex) over a message."""
-        return self._private_key.sign(message, ec.ECDSA(hashes.SHA256())).hex()
+        """An ECDSA signature (DER encoded, as hex) over a message.
+
+        Every signature (r, s) has a twin (r, n - s) that also verifies. Anyone could swap one
+        for the other without the key, so only the "low" form is accepted by `verify`, and
+        signing always produces it.
+        """
+        der = self._private_key.sign(message, ec.ECDSA(hashes.SHA256()))
+        r, s = decode_dss_signature(der)
+        if s > CURVE_ORDER // 2:
+            s = CURVE_ORDER - s
+        return encode_dss_signature(r, s).hex()
 
 
 def verify(public_key_hex: str, signature_hex: str, message: bytes) -> bool:
@@ -85,7 +99,11 @@ def verify(public_key_hex: str, signature_hex: str, message: bytes) -> bool:
         public_key = ec.EllipticCurvePublicKey.from_encoded_point(
             CURVE, bytes.fromhex(public_key_hex)
         )
-        public_key.verify(bytes.fromhex(signature_hex), message, ec.ECDSA(hashes.SHA256()))
+        signature = bytes.fromhex(signature_hex)
+        r, s = decode_dss_signature(signature)
+        if s > CURVE_ORDER // 2 or encode_dss_signature(r, s) != signature:
+            return False  # the twin form, or a non-standard encoding of the same numbers
+        public_key.verify(signature, message, ec.ECDSA(hashes.SHA256()))
     except (InvalidSignature, ValueError):
         return False
     return True

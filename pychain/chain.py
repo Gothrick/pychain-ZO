@@ -18,7 +18,7 @@ MAX_TRANSACTIONS_PER_BLOCK = 100  # including the reward
 MAX_FUTURE_SECONDS = 2 * 60 * 60  # a block may not claim to be from further ahead than this
 GENESIS_TIMESTAMP = 1_700_000_000
 GENESIS_PREVIOUS_HASH = "0" * 64
-MAX_PENDING = 5000
+MAX_PENDING = 1000
 
 
 @dataclass
@@ -38,11 +38,15 @@ class State:
         return self.nonces.get(address, 0)
 
 
-def apply_transaction(state: State, transaction: Transaction) -> None:
-    """Check a spending transaction against the state and, if it is valid, apply it."""
+def apply_transaction(state: State, transaction: Transaction, check_signature: bool = True) -> None:
+    """Check a spending transaction against the state and, if it is valid, apply it.
+
+    The state is only changed when every check passes. Signature checking is the slow part,
+    so the pool skips it for transactions it already verified when they were first accepted.
+    """
     if transaction.is_coinbase:
         raise ChainError("a coinbase transaction is only allowed as the first in a block")
-    if not transaction.has_valid_signature():
+    if check_signature and not transaction.has_valid_signature():
         raise ChainError(f"transaction {transaction.id[:12]}: the signature is not valid")
     sender = transaction.sender_address
     if transaction.nonce != state.next_nonce(sender):
@@ -71,6 +75,7 @@ class Blockchain:
         self.blocks: list[Block] = [self.genesis]
         self.state = State()
         self.pending: dict[str, Transaction] = {}  # waiting to be mined, by transaction id
+        self._after_pending = State()  # the state after every pending transaction, kept up to date
 
     # --- reading -------------------------------------------------------------------------
 
@@ -88,10 +93,7 @@ class Blockchain:
 
     def pending_state(self) -> State:
         """The state after every pending transaction: what a new transaction is checked against."""
-        state = self.state.copy()
-        for transaction in self.pending.values():
-            apply_transaction(state, transaction)
-        return state
+        return self._after_pending.copy()
 
     # --- the rules for a block -----------------------------------------------------------
 
@@ -147,20 +149,32 @@ class Blockchain:
             return False
         if len(self.pending) >= MAX_PENDING:
             raise ChainError("too many pending transactions")
-        state = self.pending_state()  # so a second spend of the same coins is caught here
-        apply_transaction(state, transaction)
+        # Checked against the state after the pending ones, so a second spend of the same coins
+        # is caught here. This changes the state only if the transaction is valid.
+        apply_transaction(self._after_pending, transaction)
         self.pending[transaction.id] = transaction
         return True
 
+    def _rebuild_pending(self, candidates: list[Transaction]) -> None:
+        """Start the pool again from the current state, keeping the candidates still valid.
+
+        Every candidate was verified when it was first accepted or mined, so signatures are not
+        checked again: only nonces and balances, which are cheap.
+        """
+        self.pending = {}
+        self._after_pending = self.state.copy()
+        for transaction in candidates:
+            if transaction.id in self.pending or len(self.pending) >= MAX_PENDING:
+                continue
+            try:
+                apply_transaction(self._after_pending, transaction, check_signature=False)
+            except ChainError:
+                continue
+            self.pending[transaction.id] = transaction
+
     def _drop_invalid_pending(self) -> None:
         """After the chain changes, keep only the pending transactions that are still valid."""
-        old = list(self.pending.values())
-        self.pending = {}
-        for transaction in old:
-            try:
-                self.add_transaction(transaction)
-            except ChainError:
-                pass
+        self._rebuild_pending(list(self.pending.values()))
 
     def block_template(self, miner_address: str, now: int | None = None) -> Block:
         """A block ready to mine: the reward for the miner, then the pending transactions."""
@@ -216,12 +230,7 @@ class Blockchain:
         previous_pending = list(self.pending.values())
         self.blocks = list(blocks)
         self.state = state
-        self.pending = {}
-        for transaction in [*orphaned, *previous_pending]:
-            try:
-                self.add_transaction(transaction)
-            except ChainError:
-                pass
+        self._rebuild_pending([*orphaned, *previous_pending])
         return True
 
     # --- saving --------------------------------------------------------------------------

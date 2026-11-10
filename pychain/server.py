@@ -23,6 +23,7 @@ class ApiError(Exception):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "pychain"
+    timeout = 10  # seconds a client may stall before the connection is dropped
     verbose = False
 
     @property
@@ -48,6 +49,8 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             raise ApiError(400, "invalid Content-Length") from None
+        if length < 0:
+            raise ApiError(400, "invalid Content-Length")
         if length > MAX_BODY_BYTES:
             raise ApiError(413, "the request body is too large")
         try:

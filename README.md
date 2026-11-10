@@ -77,7 +77,7 @@ pychain/
   wallet.py        key files
   cli.py           the command line
 examples/two_nodes.py   the demo above
-tests/                  61 automated tests
+tests/                  84 automated tests
 ```
 
 [HOW_IT_WORKS.md](HOW_IT_WORKS.md) walks through the design and the decisions in it.
@@ -89,17 +89,18 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The tests cover tampered blocks and transactions, forged signatures, double spends, replays, forks and reorganisations, bad input over HTTP, nodes catching up, saving and loading, and the command line. The network tests start real servers on free local ports.
+The tests cover tampered blocks and transactions, forged signatures, double spends, replays, forks and reorganisations, bad input and hostile peers over HTTP, nodes catching up, saving and loading, and the command line. The network tests start real servers on free local ports.
 
 ## What this is not
 
 It is not safe to put on the internet or to hold anything of value.
 
-- A node listens on `127.0.0.1` by default and has no authentication.
+- A node listens on `127.0.0.1` by default and has no authentication. Anyone who can reach it can ask it to mine, add peers (which it will then contact, so it could be pointed at other addresses on its network), or trigger a sync.
 - The difficulty is fixed and chosen by hand. It does not adjust to keep block times steady.
-- Peers are added by hand. There is no discovery.
-- Anyone who can reach a node can ask it to mine.
-- There are no transaction fees, and no limit on how coins are spread.
+- Peers are added by hand. There is no discovery. Peers and pending transactions are not saved: after a restart, only the chain is restored.
+- There are no transaction fees.
+- A node downloads a peer's whole chain to sync and checks it while holding its lock, so a large or hostile chain can stall it for a while.
+- Messages to peers are sent from background threads with no cap on how many.
 
 ## License
 

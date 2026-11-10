@@ -109,8 +109,7 @@ def test_pending_transactions_that_became_invalid_are_dropped(chain, alice, bob)
     funded(chain, alice)
     chain.add_transaction(pay(alice, bob, 30, 0))
     other = Blockchain(DIFFICULTY)
-    other.blocks = list(chain.blocks)
-    other.state = chain.state.copy()
+    other.replace_chain(list(chain.blocks))
     other.add_transaction(pay(alice, bob, 30, 0))
     block = other.mine(bob.address)
     chain.add_block(block)  # includes the same payment
@@ -259,3 +258,57 @@ def test_difficulty_must_be_in_range():
 
 def test_keys_roundtrip_through_pem(alice):
     assert KeyPair.from_pem(alice.to_pem()).address == alice.address
+
+
+# --- rollback, signature twins, and a fast pool -----------------------------------------------
+
+
+def test_block_that_fails_halfway_changes_nothing(chain, alice, bob):
+    funded(chain, alice)
+    block = valid_next_block(chain, alice)
+    good, too_much = pay(alice, bob, 10, 0), pay(alice, bob, 999, 1)
+    bad = replace(block, transactions=(block.transactions[0], good, too_much)).mine()
+    before = (dict(chain.state.balances), dict(chain.state.nonces), chain.height)
+    with pytest.raises(ChainError):
+        chain.add_block(bad)
+    assert (chain.state.balances, chain.state.nonces, chain.height) == before
+
+
+def test_pending_payment_conflicting_with_a_new_block_is_dropped(chain, alice, bob):
+    funded(chain, alice)
+    other = Blockchain(DIFFICULTY)
+    other.replace_chain(list(chain.blocks))
+    other.add_transaction(pay(alice, bob, 30, 0))
+    competing = other.mine(bob.address)
+    chain.add_transaction(pay(alice, bob, 40, 0))  # same nonce, different payment
+    chain.add_block(competing)
+    assert chain.pending == {}
+    assert chain.pending_state().next_nonce(alice.address) == 1
+
+
+def test_the_other_form_of_a_signature_is_not_accepted(alice, bob):
+    from cryptography.hazmat.primitives.asymmetric.utils import (
+        decode_dss_signature,
+        encode_dss_signature,
+    )
+
+    from pychain.crypto import CURVE_ORDER
+
+    payment = pay(alice, bob, 5, 0)
+    r, s = decode_dss_signature(bytes.fromhex(payment.signature))
+    assert s <= CURVE_ORDER // 2  # signing always produces the low form
+    twin = replace(payment, signature=encode_dss_signature(r, CURVE_ORDER - s).hex())
+    assert twin.id == payment.id  # the twin would be the "same" transaction...
+    assert not twin.has_valid_signature()  # ...so it is refused
+
+
+def test_pending_pool_stays_fast_as_it_grows(chain, alice, bob):
+    import time
+
+    funded(chain, alice)
+    started = time.perf_counter()
+    for nonce in range(50):  # alice has exactly 50 coins
+        chain.add_transaction(pay(alice, bob, 1, nonce))
+    chain.add_block(valid_next_block(chain, bob))  # a block triggers a rebuild of the pool
+    # Checking all signatures again for every addition would take seconds. Once each is enough.
+    assert time.perf_counter() - started < 3

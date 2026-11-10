@@ -122,3 +122,124 @@ def test_saved_chain_with_another_difficulty_is_refused(start_node, alice, tmp_p
     a.mine(alice.address)
     with pytest.raises(ChainError, match="difficulty"):
         start_node(difficulty=5, data_file=path)
+
+
+def test_negative_content_length_is_refused(start_node):
+    import socket
+
+    a = start_node()
+    host, port = a.url[len("http://") :].split(":")
+    request = b"POST /transactions HTTP/1.1\r\nHost: x\r\nContent-Length: -1\r\n\r\n{}"
+    with socket.create_connection((host, int(port)), timeout=5) as connection:
+        connection.sendall(request)
+        reply = b""
+        while chunk := connection.recv(1000):
+            reply += chunk
+    assert b" 400 " in reply.split(b"\r\n")[0] + b" "
+    assert request_json("GET", a.url + "/status")["height"] == 0
+
+
+def test_server_drops_clients_that_stall():
+    from pychain.server import Handler
+
+    assert 0 < Handler.timeout <= 30
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://" + "a" * 70 + ".com",
+        "http://host:99999",
+        "http://host:0",
+        "http://x.y\n",
+        "file:///etc/passwd",
+        "http://a b",
+        "http://",
+        "http://host/path",
+        "http://user@host",
+    ],
+)
+def test_bad_peer_addresses_are_refused(start_node, url):
+    from pychain.errors import ChainError
+
+    a = start_node()
+    with pytest.raises(ChainError):
+        a.add_peers([url])
+
+
+def serve_fixed(answer: bytes):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Fixed(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(answer)))
+            self.end_headers()
+            self.wfile.write(answer)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Fixed)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+@pytest.mark.parametrize("answer", [b'{"blocks": 5}', b'{"blocks": null}', b"{}", b"[]", b"nope"])
+def test_hostile_chain_answers_do_not_break_sync(start_node, alice, answer):
+    hostile = serve_fixed(answer)
+    try:
+        a = start_node()
+        a.add_peers([f"http://127.0.0.1:{hostile.server_address[1]}"])
+        assert a.sync() is False
+        status, body = post_raw(a.url + "/sync", b"{}")
+        assert status == 200 and body["changed"] is False
+    finally:
+        hostile.shutdown()
+        hostile.server_close()
+
+
+def test_redirects_from_a_peer_are_not_followed(start_node):
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    target = start_node()
+
+    class Redirect(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", target.url + "/status")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with pytest.raises(PeerError):
+            request_json("GET", f"http://127.0.0.1:{server.server_address[1]}/")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_data_file_that_is_not_a_chain_gives_a_clean_error(start_node, tmp_path):
+    from pychain.errors import ChainError
+
+    path = tmp_path / "chain.json"
+    path.write_text("[]")
+    with pytest.raises(ChainError, match="not a saved chain"):
+        start_node(data_file=path)
+
+
+def test_a_chain_adopted_from_a_peer_is_saved(start_node, alice, tmp_path):
+    path = tmp_path / "chain.json"
+    a = start_node()
+    for _ in range(2):
+        a.mine(alice.address)
+    b = start_node(data_file=path)
+    b.add_peers([a.url])
+    assert b.sync() is True
+    assert start_node(data_file=path).chain.height == 2

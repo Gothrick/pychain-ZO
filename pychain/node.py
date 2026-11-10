@@ -19,9 +19,25 @@ from .chain import Blockchain
 from .errors import ChainError, PeerError
 from .transaction import Transaction
 
-PEER_URL = re.compile(r"^https?://[A-Za-z0-9.\-]+(:\d{1,5})?$")
+HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+PEER_URL = re.compile(rf"https?://({HOST_LABEL}(?:\.{HOST_LABEL})*)(?::(\d{{1,5}}))?")
 MAX_PEERS = 32
 MAX_RESPONSE_BYTES = 32 * 1024 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # a peer must not be able to send us to some other address
+
+
+OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def is_peer_url(url: str) -> bool:
+    match = PEER_URL.fullmatch(url)
+    if not match or len(match.group(1)) > 253:
+        return False
+    return match.group(2) is None or 1 <= int(match.group(2)) <= 65535
 
 
 def request_json(method: str, url: str, payload: object = None, timeout: float = 3.0) -> dict:
@@ -31,7 +47,7 @@ def request_json(method: str, url: str, payload: object = None, timeout: float =
         url, data=body, method=method, headers={"Content-Type": "application/json"}
     )
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
+        with OPENER.open(request, timeout=timeout) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except urllib.error.HTTPError as error:
         try:
@@ -39,7 +55,8 @@ def request_json(method: str, url: str, payload: object = None, timeout: float =
         except (ValueError, AttributeError):
             message = error.reason
         raise PeerError(f"{url} answered {error.code}: {message}") from None
-    except (urllib.error.URLError, OSError) as error:
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        # ValueError also covers addresses the URL library cannot encode
         raise PeerError(f"cannot reach {url}: {getattr(error, 'reason', error)}") from None
     if len(raw) > MAX_RESPONSE_BYTES:
         raise PeerError(f"{url} sent a response that is too large")
@@ -77,6 +94,8 @@ class Node:
     def _load(self) -> None:
         assert self.data_file is not None
         data = json.loads(self.data_file.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or not isinstance(data.get("blocks", []), list):
+            raise ChainError(f"{self.data_file} is not a saved chain")
         if data.get("difficulty") != self.chain.difficulty:
             raise ChainError(
                 f"{self.data_file} was saved with difficulty {data.get('difficulty')}, "
@@ -124,7 +143,7 @@ class Node:
         with self.lock:
             for url in urls:
                 url = str(url).rstrip("/")
-                if not PEER_URL.match(url):
+                if not is_peer_url(url):
                     raise ChainError(f"'{url}' is not a node address like http://host:port")
                 if url == self.url or url in self.peers:
                     continue
@@ -215,7 +234,10 @@ class Node:
     def sync_from(self, peer_url: str) -> bool:
         """Download a peer's chain and switch to it if it is valid and has more work."""
         answer = request_json("GET", peer_url + "/chain", timeout=self.timeout)
-        blocks = [Block.from_dict(item) for item in answer.get("blocks", [])]
+        items = answer.get("blocks")
+        if not isinstance(items, list):
+            raise PeerError(f"{peer_url} did not send a list of blocks")
+        blocks = [Block.from_dict(item) for item in items]
         with self.lock:
             replaced = self.chain.replace_chain(blocks)
             if replaced:
