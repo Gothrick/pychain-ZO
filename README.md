@@ -19,16 +19,23 @@ The idea comes from the "Build your own Blockchain / Cryptocurrency" section of 
 
 ## Run it
 
-You need Python 3.10 or newer.
+You need Python 3.10 or newer. Install it in a virtual environment:
 
 ```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e .
+```
+
+Then run the demo:
+
+```bash
 python examples/two_nodes.py
 ```
 
-The demo starts two nodes in one process, mines, sends a payment, takes one node offline, and shows it catching up.
+It starts two nodes in one process, mines, sends a payment, takes one node offline, and shows it catching up. It takes a few seconds and prints what you see in the screenshot above (the addresses and hashes change every run).
 
-To run real nodes in two terminals:
+To run real nodes in two terminals (with the environment activated in each):
 
 ```bash
 pychain node --port 5000 --difficulty 16 --data chain-a.json
@@ -51,6 +58,8 @@ Every node in a network must use the same `--difficulty`; the difficulty is part
 
 ## HTTP API
 
+Every node serves the same 10 routes. Bodies are JSON.
+
 | Method and path | What it does |
 | --- | --- |
 | `GET /status` | height, tip hash, difficulty, total work, pending count, peers |
@@ -64,20 +73,24 @@ Every node in a network must use the same `--difficulty`; the difficulty is part
 | `POST /peers` | `{"urls": [...]}`: add peers |
 | `POST /sync` | download peers' chains and switch if one has more work |
 
-## Layout
+## Where things are
 
 ```
 pychain/
-  crypto.py        hashing, key pairs, signatures
-  transaction.py   a signed payment, and strict checking of untrusted input
-  block.py         blocks, Merkle root, proof of work
-  chain.py         the rules, the pending pool, and choosing between chains
-  node.py          peers, passing things on, syncing, saving to disk
-  server.py        the HTTP interface
-  wallet.py        key files
-  cli.py           the command line
-examples/two_nodes.py   the demo above
-tests/                  91 automated tests
+  crypto.py          hashing, key pairs, signatures
+  transaction.py     a signed payment, and strict checking of untrusted input
+  block.py           blocks, Merkle root, proof of work
+  chain.py           the rules, the pending pool, and choosing between chains
+  node.py            peers, passing things on, syncing, saving to disk
+  server.py          the HTTP interface (the 10 routes above)
+  wallet.py          key files
+  cli.py             the `pychain` command (also `python -m pychain`)
+  errors.py          the two error types: a broken rule, a misbehaving peer
+examples/
+  two_nodes.py       the demo above
+tests/               91 automated tests (chain rules, consensus, network, CLI)
+docs/screenshots/    the demo screenshot
+HOW_IT_WORKS.md      a guided tour of the design
 ```
 
 [HOW_IT_WORKS.md](HOW_IT_WORKS.md) walks through the design and the decisions in it.
@@ -86,7 +99,8 @@ tests/                  91 automated tests
 
 ```bash
 pip install -e ".[dev]"
-pytest
+pytest          # 91 tests, about 30 seconds
+ruff check .    # lint
 ```
 
 The tests cover tampered blocks and transactions, forged signatures, double spends, replays, forks and reorganisations, bad input and hostile peers over HTTP, nodes catching up, saving and loading, and the command line. The network tests start real servers on free local ports.
